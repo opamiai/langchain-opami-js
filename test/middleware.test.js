@@ -83,7 +83,7 @@ test("a second run on the same thread sends only badged text, the earlier AI ans
 
 test("a conversation over 20,000 characters is protected in several calls with no clashing names", async () => {
   const { client, calls } = mockClient();
-  const filler = "x".repeat(9_000);
+  const filler = "x".repeat(11_000);
   const model = fakeModel().respond(new AIMessage("[PERSON_1], [PERSON_1_r2] and [PERSON_1_r3]"));
   const agent = createAgent({ model, tools: [], middleware: [opamiProtectMiddleware({ client })] });
   const message = (name) => new HumanMessage(`${name} ${filler}`);
