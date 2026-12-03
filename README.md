@@ -1,0 +1,121 @@
+# langchain-opami
+
+Opami Protect middleware for LangChain.js agents. It hides private data before
+the model call and puts the real details back in the answer. This is the
+JavaScript twin of the Python package `langchain-opami`.
+
+> **Status: built locally, not published.** It is not on npm yet.
+
+## Placeholders are pseudonymisation, not anonymity
+
+The model sees placeholders such as `[PERSON_1]` instead of names, emails and
+other private details. Anything Opami Protect misses stays in the text, and the
+rest of the text can still point to a person. Treat the restored answer like the
+original text.
+
+## Install
+
+Needs Node 22+ and LangChain.js 1.x. From a checkout of this repo:
+
+```bash
+npm install .
+export OPAMI_API_KEY=...
+```
+
+## Use
+
+```js
+import { createAgent } from "langchain";
+import { opamiProtectMiddleware } from "langchain-opami";
+
+const agent = createAgent({
+  model: "openai:gpt-6-luna", // any chat model
+  tools: [],
+  middleware: [opamiProtectMiddleware()], // reads OPAMI_API_KEY
+});
+
+const result = await agent.invoke({ messages: [{ role: "user", content: ticket }] });
+console.log(result.messages.at(-1).content); // real details are back
+```
+
+Put `opamiProtectMiddleware()` **last** in the `middleware` array. The first
+middleware wraps the model call outermost, so the last one sits closest to the
+model: anything another middleware adds to the request is then protected too.
+
+`opamiProtectMiddleware({ client, applyToInput = true, applyToToolResults = true,
+allowUnprotectedBlocks = false, ...protectOptions })`. Pass your own
+`OpamiProtect` client from `opami-protect` as `client`. Other options, such as
+`exclude: ["email"]` or `model`, go to `client.protect(text, options)` on every
+call. `output`, `seed`, `locale` and `idempotencyKey` are refused: `protect()`
+always uses placeholders (the only mode with a restore; for `output: "replace"`
+call `client.detect(...)` yourself, which has no restore), and one idempotency
+key cannot be reused across the middleware's protect calls.
+
+## What it does
+
+- `wrapModelCall`: for each model call, the text of the whole outgoing
+  conversation, meaning every human, tool and earlier AI message in the request,
+  AI tool-call arguments included, goes through `client.protect(...)`. Only the
+  request sent to the model is badged. The agent state and checkpoints keep the
+  real text. The system prompt is not changed.
+- The AI message in the model's response is restored with
+  `restore(text, placeholders)`, on its text and its tool-call arguments, before
+  the agent, its tools or the caller see it.
+- The placeholder map exists only inside that one model call. It is never put in
+  agent state, a store, a log or a checkpoint, and nothing is kept on the
+  middleware or shared between calls, runs or threads. A follow-up on the same
+  thread (with a checkpointer) is protected from scratch, earlier AI answers
+  included, so it sends no real details to the model and placeholder numbers
+  cannot clash with earlier turns.
+- The API takes at most 20,000 characters per call. When the conversation is
+  longer, the middleware splits it into batches of at most 20,000 characters
+  (whole message texts, never split) and makes one protect call per batch. Each
+  call numbers placeholders from 1, so a name that means a different detail in a
+  later batch is renamed, for example `[PERSON_1_r2]`. A single text longer than
+  20,000 characters raises `OpamiProtectError` before the model is called.
+
+### What is protected, and what fails closed
+
+- Plain string content and `text` and `text-plain` blocks are protected,
+  together with the `title` and `context` of those blocks (top level, `extras` or
+  `metadata`), because providers copy them into the request.
+- Image, audio and video blocks pass through unchanged. **Text inside media is
+  not protected**: a scanned ID or a screenshot reaches the model as it is.
+- Any other block in a human or tool message (`file`, `non_standard`, ...) raises
+  `OpamiProtectError` before the model call, because it could carry real
+  details. Pass `allowUnprotectedBlocks: true` to let such blocks through
+  unbadged.
+- In AI messages, text blocks and tool-call arguments are protected. Other AI
+  blocks, such as reasoning, are never restored, so they still hold only badged
+  text (numbered as in the call that made them).
+- If Opami Protect fails, or changes the boundaries between the texts of one
+  call, the middleware raises and sends nothing to the model.
+
+## Cost
+
+Every model call protects, and bills, the whole conversation again. An agent
+that calls tools makes several model calls per turn, and a long thread sends
+more text each turn, so long agent threads cost more per turn.
+
+## Limits
+
+- Only the agent's own model call is protected. Middleware that calls a model of
+  its own (summarization, for example) sends the real text to that model.
+- Agent state, and so traces of it (LangSmith, for example), keeps the real
+  text by design. Only the request sent to the model is badged.
+- The restore is an exact match: the model must keep placeholders as written.
+- Only an `AIMessage` response is restored; a `Command` returned by an inner
+  middleware is passed on as it is.
+- Lengths are counted in UTF-16 units, which never undercounts the API limit.
+
+## Develop
+
+```bash
+npm install
+npm test
+```
+
+Tests use a mocked Opami API (through the client's `fetch` option) and a mocked
+chat model. They need no keys.
+
+Licence: MIT.
