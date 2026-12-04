@@ -121,6 +121,12 @@ costs one call per 20,000 characters on every model call.
 - Only an `AIMessage` response is restored; a `Command` returned by an inner
   middleware is passed on as it is.
 - Lengths are counted in code points, the unit the API counts.
+- Messages in one call are joined with the fixed line `§§ message break §§` (words
+  only, so the model does not tag it). A message text that contains that line is
+  refused with an `OpamiProtectError` before any call.
+<!-- r63-live-check -->
+- Batch separator not yet checked against the live API.
+<!-- /r63-live-check -->
 
 ## Develop
 
@@ -131,5 +137,7 @@ npm test
 
 Tests use a mocked Opami API (through the client's `fetch` option) and a mocked
 chat model. They need no keys.
+
+`scripts/live-separator-check.mjs` is a manual check against the live API with a real key, run before a release, and not part of the tests (it costs 20 calls).
 
 Licence: MIT.

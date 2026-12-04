@@ -423,3 +423,37 @@ test("L2 a swap: Bruno first in batch 2, Ana keeps [PERSON_1]", async () => {
   assert.ok(!sent[0].includes("[PERSON_2]"));
   assert.equal(result.messages.at(-1).content, "Ana Silva and Bruno Costa");
 });
+
+test("batch separator: words only, old id-shaped one was overlapped, texts containing it are refused (R-63)", async () => {
+  const { _batches } = await import("../src/index.js");
+  const OLD = "\n[[opami-0123456789abcdef]]\n";
+  const ticket = "👋 " + "a".repeat(190); // starts with a 2-unit emoji: use code-point fields
+  const start = [...ticket].length;
+  // The live run badged inside the old separator: 196-218 in code points.
+  const stub = { codePointStart: 196, codePointEnd: 218 };
+  assert.ok(stub.codePointStart < start + [...OLD].length && stub.codePointEnd > start);
+  const [sep, groups] = _batches(["a", "b"]);
+  assert.equal(sep, "\n§§ message break §§\n");
+  assert.ok(!/[\[\]<>]/.test(sep) && !/\d/.test(sep) && !/[0-9a-f]{6}/i.test(sep) && !/opami/i.test(sep));
+  assert.deepEqual(groups, [[0, 1]]);
+
+  // refused before any protect call
+  const { client, calls } = mockClient();
+  const model = fakeModel().respond(new AIMessage("never"));
+  const agent = createAgent({ model, tools: [], middleware: [opamiProtectMiddleware({ client })] });
+  await assert.rejects(ask(agent, `x${sep}y`), (e) => e.message.includes("§§ message break §§"));
+  assert.equal(calls.length, 0);
+  assert.equal(model.calls.length, 0);
+
+  // round trip, and fail closed when a detection overlaps the separator
+  const ok = mockClient();
+  const m2 = fakeModel().respond(new AIMessage("ok"));
+  const a2 = createAgent({ model: m2, tools: [], middleware: [opamiProtectMiddleware({ client: ok.client })] });
+  await a2.invoke({ messages: [{ role: "user", content: "Ana Silva" }, { role: "assistant", content: "hi" }, { role: "user", content: "Bruno Costa" }] }, { configurable: { thread_id: "r" } });
+  assert.equal(m2.calls.length, 1);
+  const bad = { protect: async (t) => ({ text: t.replace("message break", "[ID_1]"), placeholders: [] }) };
+  const m3 = fakeModel().respond(new AIMessage("never"));
+  const a3 = createAgent({ model: m3, tools: [], middleware: [opamiProtectMiddleware({ client: bad })] });
+  await assert.rejects(a3.invoke({ messages: [{ role: "user", content: "a" }, { role: "assistant", content: "b" }] }, { configurable: { thread_id: "b" } }), /message boundaries/);
+  assert.equal(m3.calls.length, 0);
+});

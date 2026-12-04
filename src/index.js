@@ -289,10 +289,14 @@ export const _merge = merge;
 export const _badgeType = badgeType;
 export const _conflictingReuses = conflictingReuses;
 
-// A delimiter found in none of the texts, and the texts' indexes grouped into
+// The fixed line that joins texts in one call: words only, so the model never tags
+// it (the old random [[opami-<hex>]] id was; R-63). Byte-equal to langchain-opami's.
+const BATCH_SEPARATOR = "\n§§ message break §§\n";
+
+// The delimiter, and the texts' indexes grouped into
 // batches of at most MAX_CHARS code points, delimiters included. The texts are the
-// pieces made by splitText, so none is over MAX_CHARS; the check stays as defence.
-// Lengths count code points, the unit the API counts.
+// pieces made by splitText, so none is over MAX_CHARS; the check stays as defence. A text that contains the
+// delimiter is refused, since a fixed line cannot be redrawn. Lengths count code points, the unit the API counts.
 function batches(texts) {
   const lengths = texts.map(cpLength);
   for (const n of lengths) {
@@ -303,10 +307,13 @@ function batches(texts) {
       );
     }
   }
-  let separator;
-  do {
-    separator = `\n[[opami-${Math.random().toString(16).slice(2)}${Date.now().toString(16)}]]\n`;
-  } while (texts.some((t) => t.includes(separator)));
+  const separator = BATCH_SEPARATOR;
+  if (texts.some((t) => t.includes(separator))) {
+    throw new OpamiProtectError(
+      "A message text contains the line Opami Protect uses to join messages " +
+        "(§§ message break §§). Refusing to send it to the model.",
+    );
+  }
   const groups = [];
   let size = 0;
   lengths.forEach((n, i) => {
@@ -320,6 +327,9 @@ function batches(texts) {
   });
   return [separator, groups];
 }
+
+// Test-only export (scripts/live-separator-check.mjs and its tests); not part of the public API.
+export { batches as _batches };
 
 // Split every slot text. Returns the pieces to send ("" is never sent) and, for each
 // slot, its [piece index or null, separator] pairs for rejoining.
