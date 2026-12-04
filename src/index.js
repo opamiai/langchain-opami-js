@@ -264,6 +264,9 @@ function batches(texts) {
   return [separator, groups];
 }
 
+// Test-only export (scripts/live-separator-check.mjs and its tests); not part of the public API.
+export { batches as _batches };
+
 // Split every slot text. Returns the pieces to send ("" is never sent) and, for each
 // slot, its [piece index or null, separator] pairs for rejoining.
 function pieceLayout(texts) {
