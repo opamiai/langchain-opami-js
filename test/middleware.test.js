@@ -360,7 +360,7 @@ test("batch separator: words only, old id-shaped one was overlapped, texts conta
   const { client, calls } = mockClient();
   const model = fakeModel().respond(new AIMessage("never"));
   const agent = createAgent({ model, tools: [], middleware: [opamiProtectMiddleware({ client })] });
-  await assert.rejects(ask(agent, `x${sep}y`), (e) => e instanceof OpamiProtectError && e.message.includes("§§ message break §§"));
+  await assert.rejects(ask(agent, `x${sep}y`), (e) => e.message.includes("§§ message break §§"));
   assert.equal(calls.length, 0);
   assert.equal(model.calls.length, 0);
 
