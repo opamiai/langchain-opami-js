@@ -345,7 +345,27 @@ export function opamiProtectMiddleware(options = {}) {
     return messages.map((m, i) => (updates.has(i) ? withFields(m, updates.get(i)) : m));
   }
 
+  // The handler parses a responseFormat from the badged output and returns
+  // { structuredResponse, messages } instead of an AI message. Restore both with
+  // the same string map. If anything throws, the result is left badged.
+  function restoredStructured(response, placeholders) {
+    try {
+      const fn = (text) => restore(text, placeholders);
+      const messages = response.messages.map((m) => {
+        if (isType(m, "ai")) return restored(m, placeholders);
+        if (isType(m, "tool") && typeof m.content === "string") return withFields(m, { content: fn(m.content) });
+        return m;
+      });
+      return { ...response, structuredResponse: mapValue(response.structuredResponse, fn), messages };
+    } catch {
+      return response;
+    }
+  }
+
   function restored(response, placeholders) {
+    if (placeholders.length > 0 && isObject(response) && "structuredResponse" in response && Array.isArray(response.messages)) {
+      return restoredStructured(response, placeholders);
+    }
     if (placeholders.length === 0 || !isType(response, "ai")) return response;
     const fn = (text) => restore(text, placeholders);
     const fields = {};
