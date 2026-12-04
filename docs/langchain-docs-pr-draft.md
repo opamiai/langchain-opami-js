@@ -25,14 +25,19 @@ data from the model with Opami Protect, then puts it back in the answer:
 - The placeholder map lives only inside one model call; it is never stored in
   state or a checkpoint. A follow-up on the same thread is protected again from
   scratch, earlier AI answers included.
-- Conversations over 20,000 characters are protected in several calls.
+- Conversations and single messages over 20,000 characters are protected in several calls.
+  A long message is split at a blank line, else a line break, else whitespace; the
+  whitespace is kept and not sent. Each piece or batch is one billed call, and a
+  detail cut at a split may be missed. A run of over 20,000 characters with no
+  whitespace raises before the model is called.
 - `text` and `text-plain` blocks (with their `title` and `context`) are
   protected; image, audio and video pass through, so text inside media is not
   protected. Any other block raises before the model call unless
   `allowUnprotectedBlocks: true`.
 - Put it last in the `middleware` array, so it wraps the model call most closely.
 - Every model call protects, and bills, the whole conversation again, so long
-  agent threads cost more per turn.
+  agent threads cost more per turn. A long message costs one call per 20,000
+  characters on every model call.
 
 ```bash
 npm install langchain-opami

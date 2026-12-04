@@ -67,12 +67,17 @@ key cannot be reused across the middleware's protect calls.
   thread (with a checkpointer) is protected from scratch, earlier AI answers
   included, so it sends no real details to the model and placeholder numbers
   cannot clash with earlier turns.
-- The API takes at most 20,000 characters per call. When the conversation is
-  longer, the middleware splits it into batches of at most 20,000 characters
-  (whole message texts, never split) and makes one protect call per batch. Each
-  call numbers placeholders from 1, so a name that means a different detail in a
-  later batch is renamed, for example `[PERSON_1_r2]`. A single text longer than
-  20,000 characters raises `OpamiProtectError` before the model is called.
+- The API takes at most 20,000 characters per call, counted in code points (the
+  unit the API counts). When the conversation is longer, the middleware makes one
+  protect call per batch of at most 20,000 characters. A single message text over
+  20,000 characters is split first: at a blank line, else a line break, else
+  other whitespace, never inside a word. The whitespace at a split point is kept
+  as it was and is not sent. Each piece or batch is one billed call. A detail cut
+  across a split point may be missed (pseudonymisation, not anonymity). Each call
+  numbers placeholders from 1, so a name that means a different detail in a later
+  call is renamed, for example `[PERSON_1_r2]`: every name the model sees means
+  one detail. The badged pieces are joined back with their original whitespace
+  before the request is rebuilt.
 
 ### What is protected, and what fails closed
 
@@ -89,13 +94,18 @@ key cannot be reused across the middleware's protect calls.
   blocks, such as reasoning, are never restored, so they still hold only badged
   text (numbered as in the call that made them).
 - If Opami Protect fails, or changes the boundaries between the texts of one
-  call, the middleware raises and sends nothing to the model.
+  call, the middleware raises and sends nothing to the model. When a later call
+  fails, the earlier calls were already billed.
+- A run of more than 20,000 characters with no whitespace cannot be split: the
+  middleware raises `OpamiProtectError` (a fixed message, with none of the text)
+  before any protect call and sends nothing to the model.
 
 ## Cost
 
 Every model call protects, and bills, the whole conversation again. An agent
 that calls tools makes several model calls per turn, and a long thread sends
-more text each turn, so long agent threads cost more per turn.
+more text each turn, so long agent threads cost more per turn. A long message
+costs one call per 20,000 characters on every model call.
 
 ## Limits
 
@@ -106,7 +116,7 @@ more text each turn, so long agent threads cost more per turn.
 - The restore is an exact match: the model must keep placeholders as written.
 - Only an `AIMessage` response is restored; a `Command` returned by an inner
   middleware is passed on as it is.
-- Lengths are counted in UTF-16 units, which never undercounts the API limit.
+- Lengths are counted in code points, the unit the API counts.
 
 ## Develop
 

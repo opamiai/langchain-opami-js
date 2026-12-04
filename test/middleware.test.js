@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { HumanMessage } from "@langchain/core/messages";
+import { HumanMessage, ToolMessage } from "@langchain/core/messages";
 import { tool } from "langchain";
 import { z } from "zod";
 import { AIMessage, MemorySaver, REAL, TICKET, ask, createAgent, fakeModel, mockClient, opamiProtectMiddleware, sentToModel } from "./helpers.js";
-import { MAX_CHARS, OpamiProtectError } from "../src/index.js";
+import { MAX_CHARS, OpamiProtectError, _splitText } from "../src/index.js";
 
 const noReal = (sent) => sent.every((s) => !REAL.some((r) => s.includes(r)));
 
@@ -98,14 +98,139 @@ test("a conversation over 20,000 characters is protected in several calls with n
   assert.equal(result.messages.at(-1).content, "Ana Silva, Bruno Costa and Marta Reis");
 });
 
-test("a single text over 20,000 characters raises before the model is called", async () => {
+const CONVERSATION = (tool_text) => [
+  new HumanMessage("Look up the file."),
+  new AIMessage({ content: "", tool_calls: [{ name: "lookup", args: {}, id: "c1" }] }),
+  new ToolMessage({ content: tool_text, tool_call_id: "c1" }),
+];
+const BIG = () => ["Ana Silva", "Bruno Costa", "Marta Reis"].map((n) => `${n} ${"x".repeat(14_000)}`).join("\n\n");
+const cp = (s) => [...s].length;
+
+test("a 45,000-character tool message is split at blank lines and protected in three calls", async () => {
+  const { client, calls } = mockClient();
+  const model = fakeModel().respond(new AIMessage("[PERSON_1], [PERSON_1_r2] and [PERSON_1_r3]"));
+  const agent = createAgent({ model, tools: [], middleware: [opamiProtectMiddleware({ client })] });
+  const big = BIG();
+  assert.ok(big.length > 40_000);
+
+  const result = await agent.invoke({ messages: CONVERSATION(big) });
+
+  assert.equal(model.calls.length, 1);
+  assert.equal(calls.length, 3);
+  for (const c of calls) assert.ok(cp(c.text) <= MAX_CHARS);
+  const sent = sentToModel(model);
+  assert.ok(noReal(sent));
+  assert.equal(model.calls[0].messages[2].content.split("\n\n").length, 3); // separators kept
+  assert.ok(sent[0].includes("[PERSON_1_r2]") && sent[0].includes("[PERSON_1_r3]"));
+  assert.equal(result.messages.at(-1).content, "Ana Silva, Bruno Costa and Marta Reis");
+});
+
+test("an unsplittable run raises the fixed message before any protect or model call", async () => {
   const { client, calls } = mockClient();
   const model = fakeModel().respond(new AIMessage("never"));
   const agent = createAgent({ model, tools: [], middleware: [opamiProtectMiddleware({ client })] });
 
-  await assert.rejects(ask(agent, "Ana Silva " + "x".repeat(MAX_CHARS)), /20000 characters/);
+  await assert.rejects(ask(agent, "Ana Silva " + "x".repeat(20_001)), (e) => {
+    assert.ok(e instanceof OpamiProtectError);
+    assert.equal(
+      e.message,
+      "A message text has more than 20,000 characters with no whitespace, so it cannot be split for Opami Protect. Refusing to send it to the model.",
+    );
+    return true;
+  });
   assert.equal(calls.length, 0);
   assert.equal(model.calls.length, 0);
+});
+
+test("emoji text is split and counted in code points", async () => {
+  const word = "\u{1F600}".repeat(9);
+  const body = Array.from({ length: 3000 }, () => word).join(" "); // 29,999 code points
+  const text = `Ana Silva ${body}`;
+  assert.ok(text.length > 40_000 && cp(text) < 30_100);
+  const { client, calls } = mockClient();
+  const model = fakeModel().respond(new AIMessage("Hello [PERSON_1]"));
+  const agent = createAgent({ model, tools: [], middleware: [opamiProtectMiddleware({ client })] });
+
+  const result = await ask(agent, text);
+
+  assert.equal(calls.length, 2);
+  for (const c of calls) {
+    assert.ok(cp(c.text) <= MAX_CHARS);
+    assert.ok(c.text.isWellFormed());
+  }
+  assert.ok(noReal(sentToModel(model)));
+  assert.equal(result.messages.at(-1).content, "Hello Ana Silva");
+
+  // one 20,000-code-point word with no whitespace is one call, not an error
+  const one = mockClient();
+  const model2 = fakeModel().respond(new AIMessage("ok"));
+  const agent2 = createAgent({ model: model2, tools: [], middleware: [opamiProtectMiddleware({ client: one.client })] });
+  await ask(agent2, "\u{1F600}".repeat(MAX_CHARS));
+  assert.equal(one.calls.length, 1);
+});
+
+test("an error on the second protect call means no model call", async () => {
+  const { client: inner, calls } = mockClient();
+  let n = 0;
+  const client = {
+    protect: async (text, options) => {
+      if (++n === 2) throw new OpamiProtectError("second call down");
+      return inner.protect(text, options);
+    },
+  };
+  const model = fakeModel().respond(new AIMessage("never"));
+  const agent = createAgent({ model, tools: [], middleware: [opamiProtectMiddleware({ client })] });
+
+  await assert.rejects(agent.invoke({ messages: CONVERSATION(BIG()) }), /second call down/);
+  assert.equal(calls.length, 1); // the first batch was already sent
+  assert.equal(model.calls.length, 0);
+});
+
+test("splitText: rejoin, preference order, kept separators and limits", () => {
+  const rejoin = (pairs) => pairs.map(([p, s]) => p + s).join("");
+  const word = (n, c = "a") => c.repeat(n);
+
+  assert.deepEqual(_splitText("hello world"), [["hello world", ""]]);
+  assert.deepEqual(_splitText(word(MAX_CHARS)), [[word(MAX_CHARS), ""]]); // exactly 20,000 is one piece
+
+  // blank line over line break over space
+  const mixed = `${word(5000)} ${word(5000)}\n${word(5000)}\n\n${word(4000)} ${word(5000)}`;
+  const pairs = _splitText(mixed);
+  assert.equal(rejoin(pairs), mixed);
+  assert.equal(pairs[0][1], "\n\n");
+  assert.ok(pairs.every(([p]) => cp(p) <= MAX_CHARS));
+  const lineBreak = `${word(8000)} ${word(8000)}\n${word(8000)}`;
+  assert.deepEqual(_splitText(lineBreak).map(([, s]) => s), ["\n", ""]);
+  const space = `${word(9000)}\t${word(9000)} ${word(9000)}`;
+  assert.deepEqual(_splitText(space).map(([, s]) => s), [" ", ""]);
+
+  // \r\n \r\n and tab separators are kept verbatim
+  const crlf = `${word(12_000)}\r\n \r\n${word(12_000)}`;
+  assert.deepEqual(_splitText(crlf), [[word(12_000), "\r\n \r\n"], [word(12_000), ""]]);
+  const tabs = `${word(12_000)}\t\t${word(12_000)}`;
+  assert.deepEqual(_splitText(tabs), [[word(12_000), "\t\t"], [word(12_000), ""]]);
+
+  // a whitespace run starting exactly at the limit is a valid cut
+  const atLimit = `${word(MAX_CHARS)} ${word(10)}`;
+  assert.deepEqual(_splitText(atLimit), [[word(MAX_CHARS), " "], [word(10), ""]]);
+
+  // a leading whitespace run gives an empty first piece
+  const leading = ` ${word(MAX_CHARS)}`;
+  const lead = _splitText(leading);
+  assert.deepEqual(lead[0], ["", " "]);
+  assert.equal(rejoin(lead), leading);
+
+  // unsplittable 20,001 raises, with none of the text
+  assert.throws(() => _splitText(word(20_001)), (e) => e instanceof OpamiProtectError && !e.message.includes("aaa"));
+  assert.throws(() => _splitText(`ab ${word(20_001)}`), OpamiProtectError);
+
+  // code points: no lone surrogate, same limits
+  const emoji = "\u{1F600}".repeat(15_000);
+  const e = _splitText(`${emoji} ${emoji}`);
+  assert.equal(e.length, 2);
+  assert.ok(e.every(([p, s]) => p.isWellFormed() && s.isWellFormed()));
+  assert.equal(rejoin(e), `${emoji} ${emoji}`);
+  assert.throws(() => _splitText("\u{1F600}".repeat(20_001)), OpamiProtectError);
 });
 
 test("a failing protect call raises before the model call", async () => {

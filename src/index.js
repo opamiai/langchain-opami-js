@@ -168,15 +168,80 @@ function merge(existing, added) {
   return [merged, renames];
 }
 
+// Length in code points, the unit the API counts.
+function cpLength(text) {
+  let n = 0;
+  for (const _ of text) n++;
+  return n;
+}
+
+const TOO_LONG =
+  "A message text has more than 20,000 characters with no whitespace, so it cannot be split for Opami Protect. " +
+  "Refusing to send it to the model.";
+
+// Split a text for the API's limit of MAX_CHARS code points per call. Returns
+// [piece, separator] pairs; joining piece + separator gives the text back. A cut is
+// made only at the start of a whole whitespace run that starts at or before
+// pos + MAX_CHARS: the last run holding a blank line, else the last run holding a
+// line break, else the last run. The run is the separator, kept verbatim and never
+// sent, so no word (and no surrogate pair) is cut. Throws a fixed message, with none
+// of the text, when more than MAX_CHARS code points have no whitespace.
+function splitText(text) {
+  if (text.length <= MAX_CHARS) return [[text, ""]];
+  // units[i] is the UTF-16 offset of code point i; units[total] is text.length.
+  const units = [];
+  for (let u = 0; u < text.length; u += text.codePointAt(u) > 0xffff ? 2 : 1) units.push(u);
+  const total = units.length;
+  units.push(text.length);
+  if (total <= MAX_CHARS) return [[text, ""]];
+  const cpIndex = (unit) => {
+    let lo = 0;
+    let hi = total;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (units[mid] < unit) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const pairs = [];
+  let pos = 0; // code points
+  while (total - pos > MAX_CHARS) {
+    const limit = units[pos + MAX_CHARS];
+    const rx = /\s+/gu;
+    rx.lastIndex = units[pos];
+    let last = null;
+    let lastNewline = null;
+    let lastBlank = null;
+    for (let run = rx.exec(text); run !== null && run.index <= limit; run = rx.exec(text)) {
+      last = run;
+      if (run[0].includes("\n")) {
+        lastNewline = run;
+        if (/\r?\n[ \t]*\r?\n/.test(run[0])) lastBlank = run;
+      }
+    }
+    const chosen = lastBlank ?? lastNewline ?? last;
+    if (chosen === null) throw new OpamiProtectError(TOO_LONG);
+    pairs.push([text.slice(units[pos], chosen.index), chosen[0]]);
+    pos = cpIndex(chosen.index + chosen[0].length);
+  }
+  if (pos < total) pairs.push([text.slice(units[pos]), ""]);
+  return pairs;
+}
+
+// Test-only export; not part of the public API.
+export const _splitText = splitText;
+
 // A delimiter found in none of the texts, and the texts' indexes grouped into
-// batches of at most MAX_CHARS characters, delimiters included. A text is never
-// split; one longer than MAX_CHARS raises. Lengths count UTF-16 units, which
-// never undercounts.
+// batches of at most MAX_CHARS code points, delimiters included. The texts are the
+// pieces made by splitText, so none is over MAX_CHARS; the check stays as defence.
+// Lengths count code points, the unit the API counts.
 function batches(texts) {
-  for (const t of texts) {
-    if (t.length > MAX_CHARS) {
+  const lengths = texts.map(cpLength);
+  for (const n of lengths) {
+    if (n > MAX_CHARS) {
       throw new OpamiProtectError(
-        `A message text is ${t.length} characters long; Opami Protect takes at most ${MAX_CHARS} characters per call. ` +
+        `A message text is ${n} characters long; Opami Protect takes at most ${MAX_CHARS} characters per call. ` +
           "Refusing to send it to the model.",
       );
     }
@@ -187,16 +252,30 @@ function batches(texts) {
   } while (texts.some((t) => t.includes(separator)));
   const groups = [];
   let size = 0;
-  texts.forEach((t, n) => {
-    if (groups.length > 0 && size + separator.length + t.length <= MAX_CHARS) {
-      groups[groups.length - 1].push(n);
-      size += separator.length + t.length;
+  lengths.forEach((n, i) => {
+    if (groups.length > 0 && size + separator.length + n <= MAX_CHARS) {
+      groups[groups.length - 1].push(i);
+      size += separator.length + n;
     } else {
-      groups.push([n]);
-      size = t.length;
+      groups.push([i]);
+      size = n;
     }
   });
   return [separator, groups];
+}
+
+// Split every slot text. Returns the pieces to send ("" is never sent) and, for each
+// slot, its [piece index or null, separator] pairs for rejoining.
+function pieceLayout(texts) {
+  const pieces = [];
+  const layout = texts.map((text) =>
+    splitText(text).map(([piece, sep]) => {
+      if (piece === "") return [null, sep];
+      pieces.push(piece);
+      return [pieces.length - 1, sep];
+    }),
+  );
+  return [pieces, layout];
 }
 
 function isType(message, type) {
@@ -208,7 +287,7 @@ function isType(message, type) {
  *
  * `wrapModelCall` protects the whole request for each model call: the text of
  * every human, tool and earlier AI message goes to `client.protect(...)` (one
- * call per 20,000 characters) and is replaced with the badged text in the
+ * call per batch of up to 20,000 characters; a longer text is split at whitespace first) and is replaced with the badged text in the
  * request only. Agent state and checkpoints keep the real text. The AI message
  * in the response is restored with `restore(text, placeholders)` before the
  * agent, its tools or the caller see it. The placeholder map exists only inside
@@ -283,7 +362,7 @@ export function opamiProtectMiddleware(options = {}) {
     wrapModelCall: async (request, handler) => {
       const slots = findSlots(request.messages);
       if (slots.length === 0) return handler(request);
-      const texts = slots.map(([, t]) => t);
+      const [texts, layout] = pieceLayout(slots.map(([, t]) => t)); // before any protect call
       const [separator, groups] = batches(texts);
       let placeholders = [];
       const badged = new Array(texts.length);
@@ -301,7 +380,8 @@ export function opamiProtectMiddleware(options = {}) {
           badged[n] = replaceAll(parts[k], renames);
         });
       }
-      const response = await handler({ ...request, messages: badgedMessages(request.messages, slots, badged) });
+      const rejoined = layout.map((parts) => parts.map(([n, sep]) => (n === null ? "" : badged[n]) + sep).join(""));
+      const response = await handler({ ...request, messages: badgedMessages(request.messages, slots, rejoined) });
       return restored(response, placeholders);
     },
   });
