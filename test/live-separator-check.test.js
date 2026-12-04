@@ -54,11 +54,16 @@ test("an altered separator fails", () => {
 // (e)
 test("main refuses when OPAMI_BASE_URL is set, without printing the key", async () => {
   const log = mock.method(console, "log", () => {});
+  const fetchMock = mock.method(globalThis, "fetch", async () => {
+    throw new Error("no network call expected");
+  });
   try {
     const code = await main([], { OPAMI_API_KEY: "key-for-test", OPAMI_BASE_URL: "http://localhost:1" });
     assert.equal(code, 2);
+    assert.equal(fetchMock.mock.callCount(), 0);
     assert.ok(!log.mock.calls.some((c) => c.arguments.join(" ").includes("key-for-test")));
   } finally {
+    fetchMock.mock.restore();
     log.mock.restore();
   }
 });
@@ -96,10 +101,14 @@ test("the ticket is the SB-3 ticket", () => {
 
 // (h)
 test("checkSample uses code-point offsets, not UTF-16 start/end", () => {
-  // Code points overlap the separator, UTF-16 offsets (one unit later) do not.
-  const cpOverlap = { type: "id", codePointStart: SEP_START + SEP_LEN - 1, codePointEnd: SEP_START + SEP_LEN + 5, start: SEP_START + SEP_LEN + 1, end: SEP_START + SEP_LEN + 6 };
+  const sepEnd = SEP_START + SEP_LEN;
+  // UTF-16 = code point + 1 (the 👋's extra unit). Code points overlap the
+  // separator's last code point; UTF-16 start/end begin at sepEnd and do not.
+  const cpOverlap = det("id", sepEnd - 1, sepEnd + 5);
+  assert.equal(cpOverlap.start, sepEnd);
   assert.ok(checkSample(result(`x${SEP}y`, cpOverlap), SEP, SEP_START));
-  // UTF-16 offsets overlap the separator, code points touch its end only.
-  const u16Overlap = { type: "id", codePointStart: SEP_START + SEP_LEN, codePointEnd: SEP_START + SEP_LEN + 5, start: SEP_START + SEP_LEN - 1, end: SEP_START + SEP_LEN + 5 };
+  // UTF-16 end (SEP_START + 1) overlaps the separator; code points only touch it.
+  const u16Overlap = det("person", SEP_START - 5, SEP_START);
+  assert.equal(u16Overlap.end, SEP_START + 1);
   assert.equal(checkSample(result(`x${SEP}y`, u16Overlap), SEP, SEP_START), null);
 });
