@@ -79,7 +79,8 @@ key cannot be reused across the middleware's protect calls.
   across a split point may be missed (pseudonymisation, not anonymity). Each call
   numbers placeholders from 1, so a name that means a different detail in a later
   call is renamed, for example `[PERSON_1_r2]`: every name the model sees means
-  one detail. The badged pieces are joined back with their original whitespace
+  one detail. The same detail keeps its badge across batches: if a later batch
+  finds a detail already badged with the same type, it reuses that badge. The badged pieces are joined back with their original whitespace
   before the request is rebuilt.
 
 ### What is protected, and what fails closed

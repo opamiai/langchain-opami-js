@@ -139,31 +139,85 @@ function suffixed(name, n) {
   return name && "]>)}".includes(last) ? `${name.slice(0, -1)}_r${n}${last}` : `${name}_r${n}`;
 }
 
+// The badge type of a name: one outer bracket pair removed, then a trailing _r<digits>,
+// then a trailing _<digits>. [PERSON_1_r2] is PERSON, [CREDIT_CARD_1] is CREDIT_CARD.
+function badgeType(name) {
+  let inner = name;
+  const i = "[<({".indexOf(name[0]);
+  if (name.length >= 2 && i >= 0 && name.at(-1) === "]>)}"[i]) inner = name.slice(1, -1);
+  return inner.replace(/(?:_\d+)?(?:_r\d+)?$/, "");
+}
+
+// The names whose tentative reuse must be dropped: a reuse N -> E is dropped when
+// another name K in this call ends up as E (its final name) for a different text.
+function conflictingReuses(first, renames, reuses) {
+  const dropped = new Set();
+  for (const n of reuses) {
+    const target = renames[n];
+    for (const k of Object.keys(first)) {
+      if (k !== n && (renames[k] ?? k) === target && first[k] !== first[n]) {
+        dropped.add(n);
+        break;
+      }
+    }
+  }
+  return dropped;
+}
+
 // Add one protect call's placeholders to the model call's map. Each protect call
 // numbers its placeholders from 1, so a name can stand for a different detail in a
 // later batch. A clash is renamed in the new text ([PERSON_1] becomes
 // [PERSON_1_r2]) so that every name the model sees means one detail.
+// The same detail keeps its badge: when a name's text equals the text of an entry
+// already in the map under the same badge type, the name is renamed to that entry
+// and no entry is added. The earliest entry of the existing map wins, and only
+// existing entries take part. Guard: a reuse is dropped (and the name follows the
+// clash rule above) if it would land on a name that this call's text already uses
+// for another text; a swap such as [PERSON_1] -> [PERSON_1_r2] with
+// [PERSON_2] -> [PERSON_1] is not blocked. The first entry per name wins.
 function merge(existing, added) {
   const merged = [...existing];
   const prior = new Map(existing.map((e) => [e.placeholder, e.text]));
-  const taken = new Set([...prior.keys(), ...added.map((p) => p.placeholder)]);
+  const index = new Map();
+  for (const e of existing) {
+    const key = `${badgeType(e.placeholder)}\u0000${e.text}`;
+    if (!index.has(key)) index.set(key, e.placeholder);
+  }
+  const first = {};
+  for (const p of added) if (!(p.placeholder in first)) first[p.placeholder] = p.text;
+  const taken = new Set([...prior.keys(), ...Object.keys(first)]);
   const renames = {};
-  const seen = new Set();
-  for (const p of added) {
-    const current = prior.get(p.placeholder);
-    if (current === undefined) {
-      if (!seen.has(p.placeholder)) {
-        seen.add(p.placeholder);
-        merged.push({ placeholder: p.placeholder, text: p.text });
-      }
-    } else if (current !== p.text) {
-      let n = 2;
-      while (taken.has(suffixed(p.placeholder, n))) n++;
-      const renamed = suffixed(p.placeholder, n);
-      taken.add(renamed);
-      renames[p.placeholder] = renamed;
-      merged.push({ placeholder: renamed, text: p.text });
+  const reuses = new Set();
+  const entries = new Map(); // name -> entry to add, for names not reused
+  const todays = (name, text) => {
+    const current = prior.get(name);
+    if (current === undefined) return { placeholder: name, text };
+    if (current === text) return null;
+    let n = 2;
+    while (taken.has(suffixed(name, n))) n++;
+    const renamed = suffixed(name, n);
+    taken.add(renamed);
+    renames[name] = renamed;
+    return { placeholder: renamed, text };
+  };
+  for (const [name, text] of Object.entries(first)) {
+    const e = index.get(`${badgeType(name)}\u0000${text}`);
+    if (e === name) continue;
+    if (e !== undefined) {
+      renames[name] = e;
+      reuses.add(name);
+    } else {
+      entries.set(name, todays(name, text));
     }
+  }
+  // Guard, as a second pass over the tentative reuses; the clash renames above count.
+  for (const name of conflictingReuses(first, renames, reuses)) {
+    delete renames[name];
+    entries.set(name, todays(name, first[name]));
+  }
+  for (const [name] of Object.entries(first)) {
+    const entry = entries.get(name);
+    if (entry) merged.push(entry);
   }
   return [merged, renames];
 }
@@ -231,6 +285,9 @@ function splitText(text) {
 
 // Test-only export; not part of the public API.
 export const _splitText = splitText;
+export const _merge = merge;
+export const _badgeType = badgeType;
+export const _conflictingReuses = conflictingReuses;
 
 // A delimiter found in none of the texts, and the texts' indexes grouped into
 // batches of at most MAX_CHARS code points, delimiters included. The texts are the
