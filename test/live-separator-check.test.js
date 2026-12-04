@@ -13,7 +13,7 @@ const SB3_TICKET =
   "invoice 2041. She wrote from ana.silva@lusomar.example and wants " +
   "Bruno Costa to call her. Ana also asked Marta Reis to join.";
 
-const SEP = "\n[[opami-0123456789abcdef]]\n";
+const SEP = "\n§§ message break §§\n";
 const SEP_START = [...TICKET].length;
 const SEP_LEN = [...SEP].length;
 
@@ -48,7 +48,7 @@ test("a detection touching the separator edge passes", () => {
 
 // (d)
 test("an altered separator fails", () => {
-  assert.ok(checkSample(result(`x${SEP.replace("opami", "[ID_1]")}y`), SEP, SEP_START));
+  assert.ok(checkSample(result(`x${SEP.replace("message", "[ID_1]")}y`), SEP, SEP_START));
 });
 
 // (e)

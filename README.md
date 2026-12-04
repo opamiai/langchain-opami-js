@@ -120,6 +120,9 @@ costs one call per 20,000 characters on every model call.
 - Only an `AIMessage` response is restored; a `Command` returned by an inner
   middleware is passed on as it is.
 - Lengths are counted in code points, the unit the API counts.
+- Messages in one call are joined with the fixed line `§§ message break §§` (words
+  only, so the model does not tag it). A message text that contains that line is
+  refused with an `OpamiProtectError` before any call.
 <!-- r63-live-check -->
 - Batch separator not yet checked against the live API.
 <!-- /r63-live-check -->
