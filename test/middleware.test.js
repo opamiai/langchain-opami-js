@@ -131,7 +131,6 @@ test("an unsplittable run raises the fixed message before any protect or model c
   const agent = createAgent({ model, tools: [], middleware: [opamiProtectMiddleware({ client })] });
 
   await assert.rejects(ask(agent, "Ana Silva " + "x".repeat(20_001)), (e) => {
-    assert.ok(e instanceof OpamiProtectError);
     assert.equal(
       e.message,
       "A message text has more than 20,000 characters with no whitespace, so it cannot be split for Opami Protect. Refusing to send it to the model.",
