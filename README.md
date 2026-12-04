@@ -61,6 +61,9 @@ key cannot be reused across the middleware's protect calls.
 - The AI message in the model's response is restored with
   `restore(text, placeholders)`, on its text and its tool-call arguments, before
   the agent, its tools or the caller see it.
+- With `responseFormat`, LangChain.js parses `structuredResponse` from the badged
+  output inside the handler, so it is restored too (strings, arrays and plain
+  objects); if that restore throws, it is left badged and nothing is raised.
 - The placeholder map exists only inside that one model call. It is never put in
   agent state, a store, a log or a checkpoint, and nothing is kept on the
   middleware or shared between calls, runs or threads. A follow-up on the same

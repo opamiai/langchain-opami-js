@@ -195,3 +195,26 @@ test("applyToInput: false leaves human messages alone", async () => {
   await ask(agent, TICKET);
   assert.equal(calls.length, 0);
 });
+
+test("responseFormat: structuredResponse and tool-call args hold the real details", async () => {
+  const { client } = mockClient();
+  const schema = z.object({ customer: z.string(), email: z.string() }).meta({ title: "extract" });
+  const model = fakeModel().respondWithTools([
+    { name: "extract", args: { customer: "[PERSON_1]", email: "[EMAIL_1]" }, id: "s1" },
+  ]);
+  const agent = createAgent({
+    model,
+    tools: [],
+    responseFormat: schema,
+    middleware: [opamiProtectMiddleware({ client })],
+  });
+
+  const result = await ask(agent, TICKET);
+
+  assert.deepEqual(result.structuredResponse, { customer: "Ana Silva", email: "ana.silva@lusomar.example" });
+  const calls = result.messages.flatMap((m) => m.tool_calls ?? []);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].args, { customer: "Ana Silva", email: "ana.silva@lusomar.example" });
+  assert.ok(!JSON.stringify(result.structuredResponse).includes("["));
+  assert.ok(!JSON.stringify(calls).includes("[PERSON_"));
+});
