@@ -125,7 +125,7 @@ costs one call per 20,000 characters on every model call.
   only, so the model does not tag it). A message text that contains that line is
   refused with an `OpamiProtectError` before any call.
 <!-- r63-live-check -->
-- Batch separator not yet checked against the live API.
+- Batch separator checked against the live API on 2026-12-05: 20/20 samples came back unchanged (opami-protect 0.1.0, langchain-opami 0.1.0).
 <!-- /r63-live-check -->
 
 ## Develop
