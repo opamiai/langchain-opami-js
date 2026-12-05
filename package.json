@@ -4,6 +4,23 @@
   "description": "Opami Protect middleware for LangChain.js agents: hide private data before the model call, put it back in the answer.",
   "license": "MIT",
   "author": "Opami <noreply@opami.ai>",
+  "keywords": [
+    "opami",
+    "pii",
+    "privacy",
+    "pseudonymisation",
+    "redaction",
+    "langchain",
+    "middleware"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opamiai/langchain-opami-js.git"
+  },
+  "homepage": "https://opami.ai",
+  "bugs": {
+    "url": "https://github.com/opamiai/langchain-opami-js/issues"
+  },
   "type": "module",
   "main": "./src/index.js",
   "exports": {
