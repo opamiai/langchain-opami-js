@@ -1,0 +1,40 @@
+name: registry-check
+# Manual only. Installs the published package from npm and runs it against the live API.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version of langchain-opami to check, for example 0.1.0
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  registry-check:
+    name: registry-check (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 26]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/registry-check.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install from the public registry and check
+        env:
+          VERSION: ${{ inputs.version }}
+          OPAMI_API_KEY: ${{ secrets.OPAMI_API_KEY }}
+        run: |
+          dir="$(mktemp -d)"
+          cp scripts/registry-check.mjs "$dir/"
+          cd "$dir"
+          npm init -y > /dev/null
+          npm install "langchain-opami@$VERSION" langchain @langchain/core
+          node registry-check.mjs

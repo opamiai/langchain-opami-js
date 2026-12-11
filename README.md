@@ -1,10 +1,8 @@
 # langchain-opami
 
-Opami Protect middleware for LangChain.js agents. It hides private data before
-the model call and puts the real details back in the answer. This is the
-JavaScript twin of the Python package `langchain-opami`.
+Hide private data before a prompt reaches the model, and put the real details back in the answer. Opami Protect middleware for LangChain.js agents.
 
-> **Status: built locally, not published.** It is not on npm yet.
+It is the JavaScript twin of the Python package `langchain-opami`.
 
 ## Placeholders are pseudonymisation, not anonymity
 
@@ -15,10 +13,10 @@ original text.
 
 ## Install
 
-Needs Node 22+ and LangChain.js 1.x. From a checkout of this repo:
+Needs Node 22+ and LangChain.js 1.x.
 
 ```bash
-npm install .
+npm install langchain-opami langchain @langchain/core
 export OPAMI_API_KEY=...
 ```
 
@@ -139,5 +137,11 @@ Tests use a mocked Opami API (through the client's `fetch` option) and a mocked
 chat model. They need no keys.
 
 `scripts/live-separator-check.mjs` is a manual check against the live API with a real key, run before a release, and not part of the tests (it costs 20 calls).
+
+## Check the published package
+
+The manual workflow `registry-check.yml` installs a published version from npm
+on Node 22 and 26 and runs the README example against the live API with a
+stand-in chat model (`scripts/registry-check.mjs`).
 
 Licence: MIT.

@@ -1,7 +1,7 @@
 {
   "name": "langchain-opami",
   "version": "0.1.0",
-  "description": "Opami Protect middleware for LangChain.js agents: hide private data before the model call, put it back in the answer.",
+  "description": "Hide private data before a prompt reaches the model, and put the real details back in the answer. Opami Protect middleware for LangChain.js agents.",
   "license": "MIT",
   "author": "Opami <noreply@opami.ai>",
   "keywords": [
@@ -11,7 +11,10 @@
     "pseudonymisation",
     "redaction",
     "langchain",
-    "middleware"
+    "middleware",
+    "guardrail",
+    "private-data",
+    "llm"
   ],
   "repository": {
     "type": "git",
@@ -35,7 +38,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test \"test/*.test.js\""
+    "test": "node --test \"test/*.test.js\"",
+    "check:package": "node scripts/check-package.mjs"
   },
   "dependencies": {
     "opami-protect": "^0.1.0"
