@@ -144,4 +144,8 @@ The manual workflow `registry-check.yml` installs a published version from npm
 on Node 22 and 26 and runs the README example against the live API with a
 stand-in chat model (`scripts/registry-check.mjs`).
 
+<!-- registry-check -->
+2026-12-12: `langchain-opami 0.1.0 installed from npm`, registry check PASS on Node 22 and 26, [run](https://github.com/opamiai/langchain-opami-js/actions/runs/49030473857).
+<!-- /registry-check -->
+
 Licence: MIT.
