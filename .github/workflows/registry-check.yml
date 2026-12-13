@@ -27,14 +27,19 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
-      - name: Install from the public registry and check
+      - name: Install langchain-opami from npm in a fresh directory
         env:
           VERSION: ${{ inputs.version }}
-          OPAMI_API_KEY: ${{ secrets.OPAMI_API_KEY }}
         run: |
           dir="$(mktemp -d)"
           cp scripts/registry-check.mjs "$dir/"
           cd "$dir"
           npm init -y > /dev/null
-          npm install "langchain-opami@$VERSION" langchain @langchain/core
+          npm install --ignore-scripts "langchain-opami@$VERSION" langchain @langchain/core
+          echo "CHECK_DIR=$dir" >> "$GITHUB_ENV"
+      - name: Run the registry check
+        env:
+          OPAMI_API_KEY: ${{ secrets.OPAMI_API_KEY }}
+        run: |
+          cd "$CHECK_DIR"
           node registry-check.mjs
