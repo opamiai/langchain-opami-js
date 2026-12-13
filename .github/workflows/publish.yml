@@ -8,7 +8,7 @@ permissions:
 jobs:
   publish:
     name: publish
-    if: github.repository == 'opamiai/langchain-opami-js'
+    if: github.repository == 'opamiai/langchain-opami-js' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -19,7 +19,6 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-          cache: npm
       - run: npm ci
       - run: npm test
       - run: npm run check:package
