@@ -20,7 +20,7 @@ npm install langchain-opami langchain @langchain/core
 export OPAMI_API_KEY=...
 ```
 
-Register and get 1 million characters free (a €2.00 credit). No card. See [pricing](https://console.opami.ai/docs/pricing).
+Register and get 1 million characters free (a €1.00 credit). No card. See [pricing](https://console.opami.ai/docs/pricing).
 
 ## Use
 
