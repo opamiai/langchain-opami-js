@@ -3,8 +3,8 @@ import test from "node:test";
 import { HumanMessage, ToolMessage } from "@langchain/core/messages";
 import { tool } from "langchain";
 import { z } from "zod";
-import { AIMessage, MemorySaver, REAL, TICKET, ask, createAgent, fakeModel, mockClient, opamiProtectMiddleware, sentToModel } from "./helpers.js";
-import { MAX_CHARS, OpamiProtectError, _badgeType, _conflictingReuses, _merge, _splitText } from "../src/index.js";
+import { AIMessage, MemorySaver, REAL, TICKET, ask, createAgent, fakeModel, mockClient, opamiProtectMiddleware, sentToModel, stubClient } from "./helpers.js";
+import { MAX_CHARS, OpamiProtectError, _splitText } from "../src/index.js";
 
 const noReal = (sent) => sent.every((s) => !REAL.some((r) => s.includes(r)));
 
@@ -84,7 +84,7 @@ test("a second run on the same thread sends only badged text, the earlier AI ans
 test("a conversation over 20,000 characters is protected in several calls with no clashing names", async () => {
   const { client, calls } = mockClient();
   const filler = "x".repeat(11_000);
-  const model = fakeModel().respond(new AIMessage("[PERSON_1], [PERSON_1_r2] and [PERSON_1_r3]"));
+  const model = fakeModel().respond(new AIMessage("[PERSON_1], [PERSON_2] and [PERSON_3]"));
   const agent = createAgent({ model, tools: [], middleware: [opamiProtectMiddleware({ client })] });
   const message = (name) => new HumanMessage(`${name} ${filler}`);
 
@@ -94,7 +94,7 @@ test("a conversation over 20,000 characters is protected in several calls with n
   for (const c of calls) assert.ok(c.text.length <= MAX_CHARS);
   const sent = sentToModel(model);
   assert.ok(noReal(sent));
-  assert.ok(sent[0].includes("[PERSON_1_r2]") && sent[0].includes("[PERSON_1_r3]"));
+  assert.ok(sent[0].includes("[PERSON_2]") && sent[0].includes("[PERSON_3]") && !sent[0].includes("_r2"));
   assert.equal(result.messages.at(-1).content, "Ana Silva, Bruno Costa and Marta Reis");
 });
 
@@ -108,7 +108,7 @@ const cp = (s) => [...s].length;
 
 test("a 45,000-character tool message is split at blank lines and protected in three calls", async () => {
   const { client, calls } = mockClient();
-  const model = fakeModel().respond(new AIMessage("[PERSON_1], [PERSON_1_r2] and [PERSON_1_r3]"));
+  const model = fakeModel().respond(new AIMessage("[PERSON_1], [PERSON_2] and [PERSON_3]"));
   const agent = createAgent({ model, tools: [], middleware: [opamiProtectMiddleware({ client })] });
   const big = BIG();
   assert.ok(big.length > 40_000);
@@ -121,7 +121,7 @@ test("a 45,000-character tool message is split at blank lines and protected in t
   const sent = sentToModel(model);
   assert.ok(noReal(sent));
   assert.equal(model.calls[0].messages[2].content.split("\n\n").length, 3); // separators kept
-  assert.ok(sent[0].includes("[PERSON_1_r2]") && sent[0].includes("[PERSON_1_r3]"));
+  assert.ok(sent[0].includes("[PERSON_2]") && sent[0].includes("[PERSON_3]") && !sent[0].includes("_r2"));
   assert.equal(result.messages.at(-1).content, "Ana Silva, Bruno Costa and Marta Reis");
 });
 
@@ -172,9 +172,15 @@ test("an error on the second protect call means no model call", async () => {
   const { client: inner, calls } = mockClient();
   let n = 0;
   const client = {
-    protect: async (text, options) => {
-      if (++n === 2) throw new OpamiProtectError("second call down");
-      return inner.protect(text, options);
+    conversation: (saved) => {
+      const real = inner.conversation(saved);
+      return {
+        labels: {},
+        protect: async (text, options) => {
+          if (++n === 2) throw new OpamiProtectError("second call down");
+          return real.protect(text, options);
+        },
+      };
     },
   };
   const model = fakeModel().respond(new AIMessage("never"));
@@ -233,7 +239,7 @@ test("splitText: rejoin, preference order, kept separators and limits", () => {
 });
 
 test("a failing protect call raises before the model call", async () => {
-  const client = { protect: async () => { throw new OpamiProtectError("down"); } };
+  const client = stubClient(async () => { throw new OpamiProtectError("down"); });
   const model = fakeModel().respond(new AIMessage("never"));
   const agent = createAgent({ model, tools: [], middleware: [opamiProtectMiddleware({ client })] });
 
@@ -242,7 +248,7 @@ test("a failing protect call raises before the model call", async () => {
 });
 
 test("a boundary loss raises before the model call", async () => {
-  const client = { protect: async () => ({ text: "all in one piece", placeholders: [] }) };
+  const client = stubClient(async () => ({ text: "all in one piece", placeholders: [] }));
   const model = fakeModel().respond(new AIMessage("never"));
   const agent = createAgent({ model, tools: [], middleware: [opamiProtectMiddleware({ client })] });
 
@@ -305,9 +311,9 @@ test("options such as exclude go to protect", async () => {
   assert.ok(sent.includes("ana.silva@lusomar.example") && !sent.includes("Ana Silva"));
 });
 
-test("output, seed, locale and idempotencyKey are refused", () => {
+test("output, seed, locale, idempotencyKey, labels and text are refused", () => {
   const { client } = mockClient();
-  for (const bad of [{ output: "replace" }, { seed: "x" }, { locale: "pt" }, { idempotencyKey: "k" }]) {
+  for (const bad of [{ output: "replace" }, { seed: "x" }, { locale: "pt" }, { idempotencyKey: "k" }, { labels: {} }, { text: "x" }]) {
     assert.throws(() => opamiProtectMiddleware({ client, ...bad }), TypeError);
   }
 });
@@ -343,84 +349,33 @@ test("responseFormat: structuredResponse and tool-call args hold the real detail
   assert.ok(!JSON.stringify(calls).includes("[PERSON_"));
 });
 
-const E = (placeholder, text) => ({ placeholder, text });
-const P = (placeholder, text) => ({ placeholder, text, type: "x", entity_id: "e" });
-
-test("U1 merge reuses an existing badge for the same detail", () => {
-  const [merged, renames] = _merge([E("[PERSON_1]", "Ana Silva")], [P("[PERSON_1]", "Bruno Costa"), P("[PERSON_2]", "Ana Silva")]);
-  assert.deepEqual(renames, { "[PERSON_1]": "[PERSON_1_r2]", "[PERSON_2]": "[PERSON_1]" });
-  assert.deepEqual(merged, [E("[PERSON_1]", "Ana Silva"), E("[PERSON_1_r2]", "Bruno Costa")]);
-});
-
-test("U2 reuse with no clash", () => {
-  const [merged, renames] = _merge([E("[PERSON_1]", "Ana Silva"), E("[PERSON_2]", "Bruno Costa")], [P("[PERSON_1]", "Bruno Costa")]);
-  assert.deepEqual(renames, { "[PERSON_1]": "[PERSON_2]" });
-  assert.equal(merged.length, 2);
-});
-
-test("U3 a different type is not reused", () => {
-  const [merged, renames] = _merge([E("[ORGANIZATION_1]", "Lusomar")], [P("[LOCATION_1]", "Lusomar")]);
-  assert.deepEqual(renames, {});
-  assert.deepEqual(merged, [E("[ORGANIZATION_1]", "Lusomar"), E("[LOCATION_1]", "Lusomar")]);
-});
-
-test("U4 a _rN entry is reused by type", () => {
-  const [, renames] = _merge([E("[PERSON_1]", "Ana Silva"), E("[PERSON_1_r2]", "Bruno Costa")], [P("[PERSON_3]", "Bruno Costa")]);
-  assert.deepEqual(renames, { "[PERSON_3]": "[PERSON_1_r2]" });
-});
-
-test("U5 the earliest entry wins", () => {
-  const [merged, renames] = _merge([E("[PERSON_1]", "Ana Silva"), E("[PERSON_1_r2]", "Ana Silva")], [P("[PERSON_3]", "Ana Silva")]);
-  assert.deepEqual(renames, { "[PERSON_3]": "[PERSON_1]" });
-  assert.equal(merged.length, 2);
-});
-
-test("U5b a name listed twice is decided once", () => {
-  const [merged] = _merge([], [P("[PERSON_1]", "Ana Silva"), P("[PERSON_1]", "Ana Silva")]);
-  assert.deepEqual(merged, [E("[PERSON_1]", "Ana Silva")]);
-});
-
-test("U6 badgeType", () => {
-  assert.equal(_badgeType("[PERSON_1]"), "PERSON");
-  assert.equal(_badgeType("[PERSON_1_r2]"), "PERSON");
-  assert.equal(_badgeType("[CREDIT_CARD_1]"), "CREDIT_CARD");
-  assert.equal(_badgeType("PERSON_1"), "PERSON");
-  assert.equal(_badgeType("[EMAIL]"), "EMAIL");
-});
-
-test("U7 the guard drops a reuse that lands on a name used for another text, not a swap", () => {
-  const first = { "[PERSON_1]": "Ana", "[PERSON_2]": "Bruno" };
-  assert.deepEqual([..._conflictingReuses(first, { "[PERSON_2]": "[PERSON_1]" }, new Set(["[PERSON_2]"]))], ["[PERSON_2]"]);
-  assert.equal(_conflictingReuses(first, { "[PERSON_1]": "[PERSON_1_r2]", "[PERSON_2]": "[PERSON_1]" }, new Set(["[PERSON_2]"])).size, 0);
-});
-
-test("L1 the same person keeps her badge when she appears again in batch 3", async () => {
+test("L1 the same person keeps her label when she appears again in batch 3", async () => {
   const { client } = mockClient();
   const filler = "x".repeat(11_000);
-  const model = fakeModel().respond(new AIMessage("[PERSON_1], [PERSON_1_r2] and [PERSON_1_r3]"));
+  const model = fakeModel().respond(new AIMessage("[PERSON_1], [PERSON_2] and [PERSON_3]"));
   const agent = createAgent({ model, tools: [], middleware: [opamiProtectMiddleware({ client })] });
   const result = await agent.invoke({
     messages: [new HumanMessage(`Ana Silva ${filler}`), new HumanMessage(`Bruno Costa ${filler}`), new HumanMessage(`Marta Reis ${filler} Ana Silva`)],
   });
   const sent = sentToModel(model);
   assert.ok(noReal(sent));
-  assert.ok(sent[0].includes("[PERSON_1_r3] xxx") && sent[0].includes("[PERSON_1] x"));
-  assert.ok(!sent[0].includes("[PERSON_2]"));
+  assert.ok(sent[0].includes("[PERSON_3] xxx") && sent[0].includes("[PERSON_1] x"));
+  assert.ok(!sent[0].includes("_r"));
   assert.equal(result.messages.at(-1).content, "Ana Silva, Bruno Costa and Marta Reis");
 });
 
-test("L2 a swap: Bruno first in batch 2, Ana keeps [PERSON_1]", async () => {
+test("L2 Bruno first in batch 2, Ana keeps [PERSON_1]", async () => {
   const { client } = mockClient();
   const filler = "x".repeat(11_000);
-  const model = fakeModel().respond(new AIMessage("[PERSON_1] and [PERSON_1_r2]"));
+  const model = fakeModel().respond(new AIMessage("[PERSON_1] and [PERSON_2]"));
   const agent = createAgent({ model, tools: [], middleware: [opamiProtectMiddleware({ client })] });
   const result = await agent.invoke({
     messages: [new HumanMessage(`Ana Silva ${filler}`), new HumanMessage(`Bruno Costa and Ana Silva ${filler}`)],
   });
   const sent = sentToModel(model);
   assert.ok(noReal(sent));
-  assert.ok(sent[0].includes("[PERSON_1_r2] and [PERSON_1] x"));
-  assert.ok(!sent[0].includes("[PERSON_2]"));
+  assert.ok(sent[0].includes("[PERSON_2] and [PERSON_1] x"));
+  assert.ok(!sent[0].includes("_r"));
   assert.equal(result.messages.at(-1).content, "Ana Silva and Bruno Costa");
 });
 
@@ -451,7 +406,7 @@ test("batch separator: words only, old id-shaped one was overlapped, texts conta
   const a2 = createAgent({ model: m2, tools: [], middleware: [opamiProtectMiddleware({ client: ok.client })] });
   await a2.invoke({ messages: [{ role: "user", content: "Ana Silva" }, { role: "assistant", content: "hi" }, { role: "user", content: "Bruno Costa" }] }, { configurable: { thread_id: "r" } });
   assert.equal(m2.calls.length, 1);
-  const bad = { protect: async (t) => ({ text: t.replace("message break", "[ID_1]"), placeholders: [] }) };
+  const bad = stubClient(async (t) => ({ text: t.replace("message break", "[ID_1]"), placeholders: [] }));
   const m3 = fakeModel().respond(new AIMessage("never"));
   const a3 = createAgent({ model: m3, tools: [], middleware: [opamiProtectMiddleware({ client: bad })] });
   await assert.rejects(a3.invoke({ messages: [{ role: "user", content: "a" }, { role: "assistant", content: "b" }] }, { configurable: { thread_id: "b" } }), /message boundaries/);

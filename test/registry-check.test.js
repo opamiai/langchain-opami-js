@@ -15,8 +15,9 @@ const quiet = () => {
 // A client whose API detects nothing: the stand-in then sees the real text.
 const blindClient = () => {
   const fetch = async (_url, init) => {
-    const { text, model } = JSON.parse(init.body);
+    const { text, model, labels } = JSON.parse(init.body);
     const body = { request_id: "r", model, detections: [], usage: { characters: text.length, cost_eur: "0" }, placeholder_text: text, placeholders: [] };
+    if (labels) body.labels = { language: "en", entries: labels.entries ?? [] };
     return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
   };
   return new OpamiProtect({ apiKey: "opk_test_key", fetch, maxRetries: 0 });
