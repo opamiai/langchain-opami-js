@@ -1,6 +1,6 @@
 {
   "name": "langchain-opami",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Hide private data before a prompt reaches the model, and put the real details back in the answer. Opami Protect middleware for LangChain.js agents.",
   "license": "MIT",
   "author": "Opami <noreply@opami.ai>",
