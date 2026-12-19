@@ -19,7 +19,49 @@ const ARGS_KEYS = ["input", "args"];
 const REFUSED_OPTIONS = ["output", "seed", "locale", "idempotencyKey", "text", "labels"];
 /** The conversations kept in memory; the least recently used idle one is dropped beyond this many. */
 export const DEFAULT_MAX_CONVERSATIONS = 1_000;
-const MAX_MASKED_TEXTS = 5_000;
+const MAX_MASKED_TEXTS = 2_000;
+/** ... and at most this many characters of masked text per conversation, oldest dropped first. */
+const MAX_MASKED_CHARS = 500_000;
+// The API's own limits for a label table: entries, bytes of entry text in all, bytes per entry.
+const MAX_TABLE_ENTRIES = 5_000;
+const MAX_TABLE_BYTES = 256 * 1024;
+const MAX_ENTRY_BYTES = 1_000;
+// The label the SDK issues: bracketed, upper-case type, number.
+const LABEL_RE = /^\[[A-Z][A-Z0-9_]*_[1-9][0-9]*\]$/;
+const limits = { entries: MAX_TABLE_ENTRIES, bytes: MAX_TABLE_BYTES, texts: MAX_MASKED_TEXTS, chars: MAX_MASKED_CHARS }; // tests may lower these
+export const _limits = limits;
+
+// Fail closed when a label table is over the API's limits. The message names no value.
+function checkTableSize(table) {
+  const entries = table.entries ?? [];
+  const bytes = entries.reduce((n, e) => n + Buffer.byteLength(String(e.text ?? "")), 0);
+  if (entries.length > limits.entries || bytes > limits.bytes) {
+    throw new OpamiProtectError(
+      `The label table of this conversation is over the limit of the Opami API (${MAX_TABLE_ENTRIES} entries, ` +
+        `${MAX_TABLE_BYTES / 1024} KiB of text), so it cannot be kept whole. Refusing to send the messages to the ` +
+        "model. Start a new conversation (a new thread id, or forget() this one).",
+    );
+  }
+}
+
+// Validate a table that an application loads. Rejects the whole table; messages name no value.
+function checkLoadedTable(labels) {
+  if (!isObject(labels)) throw new TypeError("labels must be an object");
+  const entries = labels.entries ?? [];
+  if (!Array.isArray(entries)) throw new TypeError("labels.entries must be an array");
+  if (entries.length > MAX_TABLE_ENTRIES) throw new RangeError(`labels has more than ${MAX_TABLE_ENTRIES} entries`);
+  let total = 0;
+  entries.forEach((e, i) => {
+    if (!isObject(e)) throw new TypeError(`labels.entries[${i}] must be an object`);
+    if (typeof e.placeholder !== "string" || !LABEL_RE.test(e.placeholder)) {
+      throw new RangeError(`labels.entries[${i}].placeholder is not a label such as [PERSON_1]`);
+    }
+    const n = typeof e.text === "string" ? Buffer.byteLength(e.text) : 0;
+    if (n < 1 || n > MAX_ENTRY_BYTES) throw new RangeError(`labels.entries[${i}].text must be a string of 1 to ${MAX_ENTRY_BYTES} bytes`);
+    total += n;
+  });
+  if (total > MAX_TABLE_BYTES) throw new RangeError(`labels holds more than ${MAX_TABLE_BYTES / 1024} KiB of text`);
+}
 /** The key of the runnable config's `configurable` that holds the conversation id, unless named otherwise. */
 export const DEFAULT_CONVERSATION_KEY = "thread_id";
 /** Graph state field of the label table when `labelsInState` is true (underscore: private to the agent). */
@@ -212,6 +254,7 @@ function splitText(text) {
 
 // Test-only export; not part of the public API.
 export const _splitText = splitText;
+export const _REFUSED_OPTIONS = REFUSED_OPTIONS;
 
 // The fixed line that joins texts in one call: words only, so the model never tags
 // it (the old random [[opami-<hex>]] id was; R-63). Byte-equal to langchain-opami's.
@@ -335,7 +378,7 @@ export function opamiProtectMiddleware(options = {}) {
   const conversations = new Map(); // store key -> held, least recently used first
   const users = new Map(); // store key -> calls using it now (counted per key, not per object)
   const doomed = new Set(); // keys marked by forget() while in use: the last release drops them
-  const newHeld = (saved, key = null) => ({ conversation: client.conversation(saved), masked: new Map(), queue: Promise.resolve(), key });
+  const newHeld = (saved, key = null) => ({ conversation: client.conversation(saved), masked: new Map(), maskedChars: 0, queue: Promise.resolve(), key });
   const inUse = (key) => (users.get(key) ?? 0) > 0;
 
   const storedKey = (id) => (id === undefined || id === null || id === "" ? (sharedConversation ? SHARED : null) : `${sourceName}:${id}`);
@@ -356,6 +399,7 @@ export function opamiProtectMiddleware(options = {}) {
   // The conversation of a store key, marked as in use until release(). No key: a fresh one that is kept nowhere.
   // A key marked by forget() while in use starts a fresh table.
   function acquire(key, saved) {
+    if (saved) checkLoadedTable(saved);
     if (key === null) return newHeld(saved);
     let held = conversations.get(key);
     const differs = held && saved && !inUse(key) && JSON.stringify(held.conversation.labels) !== JSON.stringify(saved);
@@ -499,26 +543,47 @@ export function opamiProtectMiddleware(options = {}) {
         const fresh = new Map([...todo.keys()].map((k, i) => [k, rejoined[i]]));
         const maskedTexts = keys.map((k) => fresh.get(k) ?? known.get(k));
         for (const [k, v] of new Map([...known, ...fresh])) {
+          held.maskedChars -= held.masked.get(k)?.length ?? 0;
           held.masked.delete(k);
           held.masked.set(k, v);
+          held.maskedChars += v.length;
         }
-        while (held.masked.size > MAX_MASKED_TEXTS) held.masked.delete(held.masked.keys().next().value);
-        return { masked: maskedTexts, table: held.conversation.labels };
+        while (held.masked.size > 0 && (held.masked.size > limits.texts || held.maskedChars > limits.chars)) {
+          const [oldest, text] = held.masked.entries().next().value;
+          held.masked.delete(oldest);
+          held.maskedChars -= text.length;
+        }
+        const table = held.conversation.labels;
+        checkTableSize(table);
+        return { masked: maskedTexts, table };
       });
       const response = await handler({ ...request, messages: badgedMessages(request.messages, slots, masked) });
-      return restored(response, table);
+      const answer = restored(response, table);
+      if (labelsInState) {
+        // The table of this very call, found again by afterModel through the message it produced. This is
+        // how a run with no id still gets its table into the state (no table is shared between runs).
+        for (const m of [answer, ...(Array.isArray(answer?.messages) ? answer.messages : [])]) {
+          if (m && typeof m === "object") callTables.set(m, table);
+        }
+      }
+      return answer;
     } finally {
       release(held);
     }
   }
 
+  const callTables = new WeakMap(); // response message -> the label table of the call that made it
   const config = { name: "OpamiProtectMiddleware", wrapModelCall };
   if (labelsInState) {
     config.stateSchema = z.object({ [STATE_KEY]: z.record(z.string(), z.any()).optional() });
     // Write the table to the state after each model call, so a checkpointer keeps it with the thread.
     config.afterModel = (state, runtime) => {
       const key = keyOf({ messages: state.messages, state, runtime });
-      const held = key === null ? undefined : conversations.get(key);
+      if (key === null) {
+        const table = callTables.get(state.messages?.at(-1) ?? {});
+        return table ? { [STATE_KEY]: table } : undefined;
+      }
+      const held = conversations.get(key);
       return held ? { [STATE_KEY]: held.conversation.labels } : undefined;
     };
   }
@@ -531,6 +596,7 @@ export function opamiProtectMiddleware(options = {}) {
   };
   // Start (or replace) a conversation from a saved table. Calls running now keep the table they started with.
   middleware.loadLabels = (labels, id) => {
+    checkLoadedTable(labels);
     const key = storedKey(id);
     if (key === null) throw new Error("loadLabels needs a conversation id, or sharedConversation: true");
     const fresh = newHeld(labels, key); // throws TypeError when labels is not a table

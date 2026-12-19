@@ -5,6 +5,7 @@ import { HumanMessage } from "@langchain/core/messages";
 import { tool } from "langchain";
 import { z } from "zod";
 import { AIMessage, MemorySaver, ask, createAgent, fakeModel, mockClient, opamiProtectMiddleware, sentToModel } from "./helpers.js";
+import { _limits as limits } from "../src/index.js";
 
 const NAMES = ["Ana Silva", "Bruno Costa", "Marta Reis"];
 const noNames = (sent) => !NAMES.some((n) => sent.join("").includes(n));
@@ -385,4 +386,81 @@ test("the lock makes a second concurrent call reuse what the first masked", asyn
   ]);
 
   assert.equal(calls.length, 1); // without the lock both calls would send the text
+});
+
+test("labelsInState writes the table to the state also when the run has no id", async () => {
+  const { client } = mockClient();
+  const model = fakeModel().respond(new AIMessage("Hi [PERSON_1]."));
+  const agent = createAgent({ model, tools: [], middleware: [opamiProtectMiddleware({ client, labelsInState: true })] });
+  const seen = [];
+  // No checkpointer and no id: read the state through a streamed "values" snapshot.
+  for await (const chunk of await agent.stream({ messages: [{ role: "user", content: "Ana Silva writes." }] }, { streamMode: "values" })) {
+    seen.push(chunk);
+  }
+  const table = seen.at(-1)._opamiLabels ?? seen.at(-1).opamiLabels;
+  assert.ok(table, "the table reached the state");
+  assert.deepEqual(table.entries.map((e) => e.text), ["Ana Silva"]);
+});
+
+test("remembered texts are bounded by count and by size, oldest first", async () => {
+  const { client } = mockClient();
+  const { middleware } = build(client, []);
+  const saved = { ...limits };
+  try {
+    limits.texts = 2;
+    limits.chars = 1_000_000;
+    const agent = createAgent({ model: fakeModel().respond(new AIMessage("ok")).respond(new AIMessage("ok")).respond(new AIMessage("ok")).respond(new AIMessage("ok")), tools: [], middleware: [middleware], checkpointer: new MemorySaver() });
+    for (const text of ["Ana Silva one.", "Ana Silva two.", "Ana Silva three."]) await ask(agent, text, "m");
+    const held = middleware._state.conversations.get("thread_id:m");
+    assert.ok(held.masked.size <= 2);
+    limits.texts = 100;
+    limits.chars = 20;
+    await ask(agent, "Ana Silva four, a longer text.", "m");
+    assert.ok(held.maskedChars <= 20 || held.masked.size === 0);
+  } finally {
+    Object.assign(limits, saved);
+  }
+});
+
+test("a table over the cap fails closed for that call and drops no entry", async () => {
+  const { client } = mockClient();
+  const { agent, model, middleware } = build(client, ["ok", "never sent"]);
+  const saved = { ...limits };
+  try {
+    limits.entries = 1;
+    await ask(agent, "Ana Silva writes.");
+    await assert.rejects(ask(agent, "Bruno Costa writes."), (e) => /over the limit of the Opami API/.test(e.message) && !/Bruno|Ana Silva/.test(e.message));
+    assert.equal(model.calls.length, 1);
+    assert.equal(middleware.labels("t").entries[0].text, "Ana Silva");
+    limits.entries = 5000;
+    limits.bytes = 5;
+    const second = build(client, ["never sent"]);
+    await assert.rejects(ask(second.agent, "Ana Silva writes."), /over the limit/);
+    assert.equal(second.model.calls.length, 0);
+  } finally {
+    Object.assign(limits, saved);
+  }
+});
+
+test("loadLabels refuses a table that is not one the SDK issues", () => {
+  const { client } = mockClient();
+  const middleware = opamiProtectMiddleware({ client });
+  const entry = (placeholder, text) => ({ placeholder, text });
+  const bad = [
+    { entries: [entry("the", "Ana Silva")] },
+    { entries: [entry("[person_1]", "x")] },
+    { entries: [entry("[PERSON_0]", "x")] },
+    { entries: [entry("[PERSON_1]", "")] },
+    { entries: [entry("[PERSON_1]", "x".repeat(1001))] },
+    { entries: [entry("[PERSON_1]", 5)] },
+    { entries: Array(5001).fill(entry("[PERSON_1]", "x")) },
+    { entries: Array(300).fill(entry("[PERSON_1]", "x".repeat(1000))) },
+    "nope",
+  ];
+  for (const table of bad) {
+    assert.throws(() => middleware.loadLabels(table, "x"), (e) => (e instanceof TypeError || e instanceof RangeError) && !/Ana Silva/.test(e.message));
+    assert.deepEqual(middleware.labels("x"), {});
+  }
+  middleware.loadLabels({ language: "en", entries: [{ placeholder: "[PERSON_1]", text: "Ana", type: "p" }] }, "x");
+  assert.equal(middleware.labels("x").entries[0].text, "Ana");
 });

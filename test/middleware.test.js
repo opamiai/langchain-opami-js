@@ -4,7 +4,8 @@ import { HumanMessage, ToolMessage } from "@langchain/core/messages";
 import { tool } from "langchain";
 import { z } from "zod";
 import { AIMessage, MemorySaver, REAL, TICKET, ask, createAgent, fakeModel, mockClient, opamiProtectMiddleware, sentToModel, stubClient } from "./helpers.js";
-import { MAX_CHARS, OpamiProtectError, _splitText } from "../src/index.js";
+import { readFileSync } from "node:fs";
+import { MAX_CHARS, OpamiProtectError, _REFUSED_OPTIONS, _splitText } from "../src/index.js";
 
 const noReal = (sent) => sent.every((s) => !REAL.some((r) => s.includes(r)));
 
@@ -411,4 +412,13 @@ test("batch separator: words only, old id-shaped one was overlapped, texts conta
   const a3 = createAgent({ model: m3, tools: [], middleware: [opamiProtectMiddleware({ client: bad })] });
   await assert.rejects(a3.invoke({ messages: [{ role: "user", content: "a" }, { role: "assistant", content: "b" }] }, { configurable: { thread_id: "b" } }), /message boundaries/);
   assert.equal(m3.calls.length, 0);
+});
+
+// A copy of the Python twin's list (langchain-opami, REFUSED_OPTIONS in middleware.py), in snake_case, in
+// test/data/python-refused-options.json. To refresh it, copy the keys of that dict after changing it there.
+// The twin's tests compare their list with a copy of ours.
+test("the refused options match the copy of the Python twin list", () => {
+  const python = JSON.parse(readFileSync(new URL("./data/python-refused-options.json", import.meta.url), "utf-8"));
+  const camel = (n) => n.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+  assert.deepEqual([...python.map(camel)].sort(), [..._REFUSED_OPTIONS].sort());
 });
