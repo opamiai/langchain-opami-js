@@ -1,6 +1,6 @@
 {
   "name": "langchain-opami",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Hide private data before a prompt reaches the model, and put the real details back in the answer. Opami Protect middleware for LangChain.js agents.",
   "license": "MIT",
   "author": "Opami <noreply@opami.ai>",
@@ -42,7 +42,8 @@
     "check:package": "node scripts/check-package.mjs"
   },
   "dependencies": {
-    "opami-protect": "^0.1.0"
+    "opami-protect": "^0.3.0",
+    "zod": "^4.6.7"
   },
   "peerDependencies": {
     "@langchain/core": "^1.5.1",
@@ -51,7 +52,6 @@
   "devDependencies": {
     "@langchain/core": "1.5.1",
     "@langchain/langgraph": "1.7.7",
-    "langchain": "1.6.9",
-    "zod": "^4.6.7"
+    "langchain": "1.6.9"
   }
 }
