@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Published from GitHub with npm trusted publishing. No code change.
+
 ## 0.2.0
 
 - One label per person across the model calls of a conversation, through the SDK conversation. The `_rN`
